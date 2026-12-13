@@ -21,9 +21,31 @@ type Req struct {
 func NewReq() *Req {
 	return &Req{
 		client: &http.Client{
-			Transport: CreateTransport(),
+			Transport: newStreamTransport(),
 		},
 	}
+}
+
+type streamTransport struct {
+	standard, media *http.Transport
+}
+
+func newStreamTransport() *streamTransport {
+	// mmcdn returns "w3: Forbidden" for Go's TLS 1.3 or HTTP/2 requests.
+	// Use the compatible handshake on the first request (LL-HLS tokens can
+	// be single-use), without changing negotiation for the room API.
+	media := http.DefaultTransport.(*http.Transport).Clone()
+	media.TLSClientConfig = &tls.Config{MaxVersion: tls.VersionTLS12}
+	media.ForceAttemptHTTP2 = false
+	return &streamTransport{standard: CreateTransport(), media: media}
+}
+
+func (t *streamTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	host := strings.ToLower(req.URL.Hostname())
+	if strings.HasSuffix(host, ".live.mmcdn.com") {
+		return t.media.RoundTrip(req)
+	}
+	return t.standard.RoundTrip(req)
 }
 
 // CreateTransport initializes a custom HTTP transport.
@@ -76,9 +98,6 @@ func (h *Req) GetBytes(ctx context.Context, url string) ([]byte, error) {
 		return nil, ErrAgeVerification
 	}
 
-	if resp.StatusCode == http.StatusForbidden {
-		return nil, fmt.Errorf("forbidden: %w", ErrPrivateStream)
-	}
 	// CDN error pages are not media. Reject them so segment downloads retry
 	// without appending the response body or advancing the playlist sequence.
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
