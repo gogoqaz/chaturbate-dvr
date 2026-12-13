@@ -78,13 +78,12 @@ func TestGetBytesPreservesMediaAndProtectionErrors(t *testing.T) {
 	}
 }
 
-func TestStreamTransportNegotiation(t *testing.T) {
-	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusNoContent)
-	}))
+func localTLSClient(t *testing.T, handler http.HandlerFunc) *http.Client {
+	t.Helper()
+	srv := httptest.NewUnstartedServer(handler)
 	srv.EnableHTTP2 = true
 	srv.StartTLS()
-	defer srv.Close()
+	t.Cleanup(srv.Close)
 
 	tr := newStreamTransport()
 	for _, transport := range []*http.Transport{tr.standard, tr.media} {
@@ -94,10 +93,36 @@ func TestStreamTransportNegotiation(t *testing.T) {
 		}
 		transport.TLSClientConfig.RootCAs = srv.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs
 		transport.TLSClientConfig.ServerName = "example.com"
-		defer transport.CloseIdleConnections()
+		t.Cleanup(transport.CloseIdleConnections)
 	}
 
-	client := &http.Client{Transport: tr}
+	return &http.Client{Transport: tr}
+}
+
+func TestMediaForbiddenDiagnostics(t *testing.T) {
+	previous := server.Config
+	server.Config = &entity.Config{}
+	t.Cleanup(func() { server.Config = previous })
+	req := &Req{client: localTLSClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/known" {
+			http.Error(w, "w3: Forbidden", http.StatusForbidden)
+			return
+		}
+		http.Error(w, "secret body", http.StatusForbidden)
+	})}
+	const base = "unexpected HTTP status: 403 Forbidden (edge9-nrt.live.mmcdn.com, HTTP/1.1, TLS 1.2"
+	for path, want := range map[string]string{"known": base + ", w3: Forbidden)", "unknown": base + ")"} {
+		body, err := req.GetBytes(context.Background(), "https://edge9-nrt.live.mmcdn.com/"+path+"?token=secret")
+		if body != nil || err == nil || err.Error() != want {
+			t.Errorf("%s: got %q, %v, want no data and %q", path, body, err, want)
+		}
+	}
+}
+
+func TestStreamTransportNegotiation(t *testing.T) {
+	client := localTLSClient(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})
 	for _, tt := range []struct {
 		host    string
 		version uint16

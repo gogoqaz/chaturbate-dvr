@@ -103,6 +103,18 @@ func main() {
 				Value: "https://chaturbate.com/",
 			},
 			&cli.BoolFlag{
+				Name:    "utls",
+				Usage:   "Use uTLS to mimic a browser TLS fingerprint instead of Go's crypto/tls (disable with --utls=false)",
+				EnvVars: []string{"UTLS"},
+				Value:   true,
+			},
+			&cli.StringFlag{
+				Name:    "utls-fingerprint",
+				Usage:   "uTLS fingerprint to mimic: chrome, firefox, safari, ios, edge, android (used with --utls)",
+				EnvVars: []string{"UTLS_FINGERPRINT"},
+				Value:   "chrome",
+			},
+			&cli.BoolFlag{
 				Name:  "compress",
 				Usage: "Compress recorded files (.ts or .mp4) to .mkv using ffmpeg after recording",
 				Value: false,

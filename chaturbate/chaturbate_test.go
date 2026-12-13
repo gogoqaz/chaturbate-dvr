@@ -2,11 +2,14 @@ package chaturbate
 
 import (
 	"context"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/grafov/m3u8"
 	"github.com/teacat/chaturbate-dvr/entity"
@@ -105,18 +108,21 @@ func TestProcessMediaPlaylistKeepsLastSeqOnFetchFailure(t *testing.T) {
 		return nil
 	}
 
-	lastSeq := -1
-	initWritten := false
-	_, err := pl.processMediaPlaylist(context.Background(), internal.NewReq(), pl.PlaylistURL, handler, nil, &lastSeq, &initWritten)
+	track := mediaTrack{url: pl.PlaylistURL, handler: handler, lastSeq: -1}
+	client := internal.NewReq()
+	if err := track.fetch(context.Background(), client, "video"); err != nil {
+		t.Fatal(err)
+	}
+	_, err := track.process(context.Background(), client)
 	if err != nil {
-		t.Fatalf("processMediaPlaylist() error = %v", err)
+		t.Fatalf("process() error = %v", err)
 	}
 
 	if got := atomic.LoadInt32(&handlerCalls); got != 1 {
 		t.Fatalf("handler called %d times, want 1 (should stop at first failure)", got)
 	}
-	if lastSeq != 100 {
-		t.Fatalf("lastSeq = %d, want 100 (must not advance past failed segment 101)", lastSeq)
+	if track.lastSeq != 100 {
+		t.Fatalf("lastSeq = %d, want 100 (must not advance past failed segment 101)", track.lastSeq)
 	}
 }
 
@@ -157,20 +163,100 @@ func TestProcessMediaPlaylistRetriesHTTPErrorWithoutRecordingItsBody(t *testing.
 		recorded.Write(data)
 		return nil
 	}
-	lastSeq, initWritten := -1, false
+	track := mediaTrack{url: pl.PlaylistURL, handler: handler, lastSeq: -1}
 	client := internal.NewReq()
 	poll := func() {
 		t.Helper()
-		if _, err := pl.processMediaPlaylist(context.Background(), client, pl.PlaylistURL, handler, nil, &lastSeq, &initWritten); err != nil {
+		if err := track.fetch(context.Background(), client, "video"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := track.process(context.Background(), client); err != nil {
 			t.Fatal(err)
 		}
 	}
 	poll()
-	if lastSeq != 100 || recorded.String() != "media-100" || failedRequests.Load() != 3 {
-		t.Fatalf("failed poll: sequence=%d, recording=%q, requests=%d; want 100, media-100, 3", lastSeq, recorded.String(), failedRequests.Load())
+	if track.lastSeq != 100 || recorded.String() != "media-100" || failedRequests.Load() != 3 {
+		t.Fatalf("failed poll: sequence=%d, recording=%q, requests=%d; want 100, media-100, 3", track.lastSeq, recorded.String(), failedRequests.Load())
 	}
 	poll()
-	if lastSeq != 102 || recorded.String() != "media-100media-101media-102" {
-		t.Fatalf("recovered poll: sequence=%d, recording=%q; want all three media segments exactly once", lastSeq, recorded.String())
+	if track.lastSeq != 102 || recorded.String() != "media-100media-101media-102" {
+		t.Fatalf("recovered poll: sequence=%d, recording=%q; want all three media segments exactly once", track.lastSeq, recorded.String())
+	}
+}
+
+func TestWatchAVSegmentsCapturesBothPlaylistsBeforeDownloading(t *testing.T) {
+	previous := server.Config
+	server.Config = &entity.Config{}
+	t.Cleanup(func() { server.Config = previous })
+	var advanced atomic.Bool
+	const header = "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:100\n#EXTINF:2,\n"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/video.m3u8":
+			io.WriteString(w, header+"video_100.ts\n")
+		case "/audio.m3u8":
+			if advanced.Load() {
+				io.WriteString(w, header+"audio_101.ts\n")
+				return
+			}
+			io.WriteString(w, header+"audio_100.ts\n")
+		case "/video_100.ts":
+			// The oldest audio segment rolls out of the live window during video download.
+			advanced.Store(true)
+			io.WriteString(w, "video")
+		case "/audio_100.ts", "/audio_101.ts":
+			io.WriteString(w, r.URL.Path)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	pl := Playlist{PlaylistURL: srv.URL + "/video.m3u8", AudioPlaylistURL: srv.URL + "/audio.m3u8"}
+	var recorded strings.Builder
+	write := func(data []byte, _ float64) error { recorded.Write(data); return nil }
+	done := errors.New("poll complete")
+	err := pl.WatchAVSegments(ctx, write, nil, write, nil, func() error { return done })
+	if !errors.Is(err, done) {
+		t.Fatal(err)
+	}
+	if got := recorded.String(); got != "video/audio_100.ts" {
+		t.Fatalf("recorded %q, want video and the first audio segment", got)
+	}
+}
+
+func TestWatchAVSegmentsCancelsPendingPlaylistOnFailure(t *testing.T) {
+	previous := server.Config
+	server.Config = &entity.Config{}
+	t.Cleanup(func() { server.Config = previous })
+	videoStarted := make(chan struct{})
+	videoCanceled := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/video.m3u8":
+			close(videoStarted)
+			<-r.Context().Done()
+			close(videoCanceled)
+		case "/audio.m3u8":
+			select {
+			case <-videoStarted:
+				http.Error(w, "unavailable", http.StatusServiceUnavailable)
+			case <-r.Context().Done():
+			}
+		}
+	}))
+	defer srv.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	pl := Playlist{PlaylistURL: srv.URL + "/video.m3u8", AudioPlaylistURL: srv.URL + "/audio.m3u8"}
+	err := pl.WatchAVSegments(ctx, nil, nil, nil, nil, nil)
+	if err == nil || !strings.Contains(err.Error(), "audio: get playlist") || !strings.Contains(err.Error(), "503") {
+		t.Fatalf("expected audio failure, got %v", err)
+	}
+	select {
+	case <-videoCanceled:
+	case <-ctx.Done():
+		t.Fatal("video request was not canceled after audio failure")
 	}
 }

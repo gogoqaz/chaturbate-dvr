@@ -118,11 +118,12 @@ func Updates(c *gin.Context) {
 type UpdateConfigRequest struct {
 	Cookies   string `form:"cookies"`
 	UserAgent string `form:"user_agent"`
+	UTLS      bool   `form:"utls"`
 }
 
 // UpdateConfig updates the server configuration.
 func UpdateConfig(c *gin.Context) {
-	var req *UpdateConfigRequest
+	var req UpdateConfigRequest
 	if err := c.Bind(&req); err != nil {
 		c.AbortWithError(http.StatusBadRequest, fmt.Errorf("bind: %w", err))
 		return
@@ -130,5 +131,9 @@ func UpdateConfig(c *gin.Context) {
 
 	server.Config.Cookies = req.Cookies
 	server.Config.UserAgent = req.UserAgent
+	server.Config.UTLS = req.UTLS
+	if req.UTLS {
+		server.Config.UTLSFingerprint = "chrome"
+	}
 	c.Redirect(http.StatusFound, "/")
 }

@@ -307,21 +307,22 @@ type PollCompleteHandler func() error
 
 // WatchAVSegments continuously fetches and processes video segments, and optional separate audio segments.
 func (p *Playlist) WatchAVSegments(ctx context.Context, handler WatchHandler, initHandler InitHandler, audioHandler WatchHandler, audioInitHandler InitHandler, pollComplete PollCompleteHandler) error {
-	var (
-		client           = internal.NewReq()
-		lastSeq          = -1
-		initWritten      = false
-		audioLastSeq     = -1
-		audioInitWritten = false
-	)
+	client := internal.NewReq()
+	video := mediaTrack{url: p.PlaylistURL, handler: handler, initHandler: initHandler, lastSeq: -1}
+	audio := mediaTrack{url: p.AudioPlaylistURL, handler: audioHandler, initHandler: audioInitHandler, lastSeq: -1}
 
 	for {
-		pollInterval, err := p.processMediaPlaylist(ctx, client, p.PlaylistURL, handler, initHandler, &lastSeq, &initWritten)
+		if err := fetchPlaylists(ctx, client, &video, &audio); err != nil {
+			return err
+		}
+
+		// Handlers share recording state. Keep writes and file rotation serial.
+		pollInterval, err := video.process(ctx, client)
 		if err != nil {
 			return fmt.Errorf("video: %w", err)
 		}
-		if p.AudioPlaylistURL != "" {
-			audioInterval, err := p.processMediaPlaylist(ctx, client, p.AudioPlaylistURL, audioHandler, audioInitHandler, &audioLastSeq, &audioInitWritten)
+		if audio.url != "" {
+			audioInterval, err := audio.process(ctx, client)
 			if err != nil {
 				return fmt.Errorf("audio: %w", err)
 			}
@@ -365,22 +366,57 @@ func pickPollInterval(current, candidate time.Duration) time.Duration {
 	return current
 }
 
-func (p *Playlist) processMediaPlaylist(ctx context.Context, client *internal.Req, playlistURL string, handler WatchHandler, initHandler InitHandler, lastSeq *int, initWritten *bool) (time.Duration, error) {
-	resp, err := client.Get(ctx, playlistURL)
+type mediaTrack struct {
+	url         string
+	handler     WatchHandler
+	initHandler InitHandler
+	lastSeq     int
+	initWritten bool
+	playlist    *m3u8.MediaPlaylist
+}
+
+// Snapshot both live windows before downloading any segments. Downloading a
+// full video window first can let the earliest audio roll off the playlist.
+func fetchPlaylists(ctx context.Context, client *internal.Req, video, audio *mediaTrack) error {
+	if audio.url == "" {
+		return video.fetch(ctx, client, "video")
+	}
+
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	results := make(chan error, 2)
+	go func() { results <- video.fetch(ctx, client, "video") }()
+	go func() { results <- audio.fetch(ctx, client, "audio") }()
+	if err := <-results; err != nil {
+		cancel()
+		<-results // Join the other request before returning the tracks to the caller.
+		return err
+	}
+	return <-results
+}
+
+func (track *mediaTrack) fetch(ctx context.Context, client *internal.Req, name string) error {
+	resp, err := client.Get(ctx, track.url)
 	if err != nil {
-		return 0, fmt.Errorf("get playlist: %w", err)
+		return fmt.Errorf("%s: get playlist: %w", name, err)
 	}
 	pl, _, err := m3u8.DecodeFrom(strings.NewReader(resp), true)
 	if err != nil {
-		return 0, fmt.Errorf("decode from: %w", err)
+		return fmt.Errorf("%s: decode playlist: %w", name, err)
 	}
 	playlist, ok := pl.(*m3u8.MediaPlaylist)
 	if !ok {
-		return 0, fmt.Errorf("cast to media playlist")
+		return fmt.Errorf("%s: expected media playlist", name)
 	}
+	track.playlist = playlist
+	return nil
+}
 
-	if !*initWritten && playlist.Map != nil && playlist.Map.URI != "" {
-		initURL := resolveURL(playlistURL, playlist.Map.URI)
+func (track *mediaTrack) process(ctx context.Context, client *internal.Req) (time.Duration, error) {
+	playlist := track.playlist
+
+	if !track.initWritten && playlist.Map != nil && playlist.Map.URI != "" {
+		initURL := resolveURL(track.url, playlist.Map.URI)
 		initData, initErr := retry.DoWithData(
 			func() ([]byte, error) {
 				return client.GetBytes(ctx, initURL)
@@ -393,12 +429,12 @@ func (p *Playlist) processMediaPlaylist(ctx context.Context, client *internal.Re
 		if initErr != nil {
 			return 0, fmt.Errorf("fetch init segment: %w", initErr)
 		}
-		if initHandler != nil {
-			if err := initHandler(initData); err != nil {
+		if track.initHandler != nil {
+			if err := track.initHandler(initData); err != nil {
 				return 0, fmt.Errorf("handler init: %w", err)
 			}
 		}
-		*initWritten = true
+		track.initWritten = true
 	}
 
 	for _, v := range playlist.Segments {
@@ -406,11 +442,11 @@ func (p *Playlist) processMediaPlaylist(ctx context.Context, client *internal.Re
 			continue
 		}
 		seq := internal.SegmentSeq(v.URI)
-		if seq == -1 || seq <= *lastSeq {
+		if seq == -1 || seq <= track.lastSeq {
 			continue
 		}
 
-		segmentURL := resolveURL(playlistURL, v.URI)
+		segmentURL := resolveURL(track.url, v.URI)
 		resp, err := retry.DoWithData(
 			func() ([]byte, error) {
 				return client.GetBytes(ctx, segmentURL)
@@ -423,12 +459,12 @@ func (p *Playlist) processMediaPlaylist(ctx context.Context, client *internal.Re
 		if err != nil {
 			break
 		}
-		if handler != nil {
-			if err := handler(resp, v.Duration); err != nil {
+		if track.handler != nil {
+			if err := track.handler(resp, v.Duration); err != nil {
 				return 0, fmt.Errorf("handler: %w", err)
 			}
 		}
-		*lastSeq = seq
+		track.lastSeq = seq
 	}
 
 	return time.Duration(playlist.TargetDuration) * time.Second, nil

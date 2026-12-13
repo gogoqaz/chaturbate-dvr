@@ -99,6 +99,8 @@ Available options:
 --cookies value             Cookies to use in the request (format: key=value; key2=value2)
 --user-agent value          Custom User-Agent for the request
 --domain value              Chaturbate domain to use (default: "https://chaturbate.global/")
+--utls                      Use uTLS to mimic a browser TLS fingerprint instead of Go's crypto/tls (default: true)
+--utls-fingerprint value    uTLS fingerprint to mimic: chrome, firefox, safari, ios, edge, android (used with --utls) (default: "chrome")
 --compress                  Compress recorded .ts or .mp4 files to .mkv after recording
 --auto-remux                Merge leftover .video/.audio files from a failed mux when a channel starts (default: true)
 --help, -h                  show help
@@ -126,7 +128,15 @@ $ ./chaturbate-dvr -u yamiodymel --compress
 
 # Never merge leftovers automatically; use the Remux button instead
 $ ./chaturbate-dvr -u yamiodymel --auto-remux=false
+
+# uTLS (Chrome fingerprint) is on by default; use Go's TLS stack instead
+$ ./chaturbate-dvr -u yamiodymel --utls=false
+
+# Pick a different browser fingerprint
+$ ./chaturbate-dvr -u yamiodymel --utls-fingerprint firefox
 ```
+
+> uTLS is enabled by default and connects over HTTP/1.1. If `HTTP_PROXY`, `HTTPS_PROXY`, or `ALL_PROXY` is set, the DVR automatically falls back to Go's TLS stack so proxy support keeps working.
 
 _Note: In Web UI mode, these flags serve as default values for new channels._
 
