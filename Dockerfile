@@ -6,7 +6,7 @@ COPY tailwind.config.js ./
 COPY router/view/templates/ router/view/templates/
 RUN npm run build:css
 
-FROM golang:1.23-alpine AS builder
+FROM golang:1.24-alpine AS builder
 RUN apk add --no-cache ca-certificates
 WORKDIR /workspace
 COPY ./ ./

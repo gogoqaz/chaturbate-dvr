@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/teacat/chaturbate-dvr/server"
@@ -28,10 +29,15 @@ func NewReq() *Req {
 
 type streamTransport struct {
 	standard, media *http.Transport
+
+	// uTLS transports are created lazily so the web UI toggle applies to
+	// clients that already exist (channels create one client per monitor).
+	utlsOnce                sync.Once
+	utlsStandard, utlsMedia *http.Transport
 }
 
 func newStreamTransport() *streamTransport {
-	// mmcdn returns "w3: Forbidden" for Go's TLS 1.3 or HTTP/2 requests.
+	// Some mmcdn edges have rejected TLS 1.3 or HTTP/2 requests.
 	// Use the compatible handshake on the first request (LL-HLS tokens can
 	// be single-use), without changing negotiation for the room API.
 	media := http.DefaultTransport.(*http.Transport).Clone()
@@ -40,12 +46,40 @@ func newStreamTransport() *streamTransport {
 	return &streamTransport{standard: CreateTransport(), media: media}
 }
 
-func (t *streamTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	host := strings.ToLower(req.URL.Hostname())
-	if strings.HasSuffix(host, ".live.mmcdn.com") {
-		return t.media.RoundTrip(req)
+// active returns the transport set selected by the current configuration.
+func (t *streamTransport) active() *streamTransport {
+	if !useUTLS() {
+		return t
 	}
-	return t.standard.RoundTrip(req)
+	t.utlsOnce.Do(func() {
+		t.utlsStandard = newUTLSTransport(0, nil)
+		t.utlsMedia = newUTLSTransport(tls.VersionTLS12, nil)
+	})
+	return &streamTransport{standard: t.utlsStandard, media: t.utlsMedia}
+}
+
+func (t *streamTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	active := t.active()
+	if isMediaHost(req.URL.Hostname()) {
+		return active.media.RoundTrip(stripMediaCookie(req))
+	}
+	return active.standard.RoundTrip(req)
+}
+
+func isMediaHost(host string) bool {
+	return strings.HasSuffix(strings.ToLower(host), ".live.mmcdn.com")
+}
+
+// stripMediaCookie removes the room cookie before a request goes to the media
+// CDN so session cookies do not leak to mmcdn. X-Requested-With is kept: mmcdn
+// returns 403 for browser User-Agents when that header is missing.
+func stripMediaCookie(req *http.Request) *http.Request {
+	if req.Header.Get("Cookie") == "" {
+		return req
+	}
+	clone := req.Clone(req.Context())
+	clone.Header.Del("Cookie")
+	return clone
 }
 
 // CreateTransport initializes a custom HTTP transport.
@@ -53,12 +87,7 @@ func CreateTransport() *http.Transport {
 	// The DefaultTransport allows user changes the proxy settings via environment variables
 	// such as HTTP_PROXY, HTTPS_PROXY.
 	defaultTransport := http.DefaultTransport.(*http.Transport)
-
-	newTransport := defaultTransport.Clone()
-	newTransport.TLSClientConfig = &tls.Config{
-		InsecureSkipVerify: true,
-	}
-	return newTransport
+	return defaultTransport.Clone()
 }
 
 // Get sends an HTTP GET request and returns the response as a string.
@@ -101,6 +130,22 @@ func (h *Req) GetBytes(ctx context.Context, url string) ([]byte, error) {
 	// CDN error pages are not media. Reject them so segment downloads retry
 	// without appending the response body or advancing the playlist sequence.
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		if resp.StatusCode == http.StatusForbidden && isMediaHost(resp.Request.URL.Hostname()) {
+			// Signed playlist URLs and arbitrary error bodies can contain secrets.
+			details := resp.Request.URL.Hostname()
+			if resp.Proto != "" {
+				details += ", " + resp.Proto
+			}
+			if resp.TLS != nil {
+				details += ", " + tls.VersionName(resp.TLS.Version)
+			} else if useUTLS() {
+				details += ", uTLS"
+			}
+			if strings.TrimSpace(string(b)) == "w3: Forbidden" {
+				details += ", w3: Forbidden"
+			}
+			return nil, fmt.Errorf("unexpected HTTP status: 403 Forbidden (%s)", details)
+		}
 		return nil, fmt.Errorf("unexpected HTTP status: %s", resp.Status)
 	}
 
@@ -143,11 +188,15 @@ func CreateRequest(ctx context.Context, url string) (*http.Request, context.Canc
 func SetRequestHeaders(req *http.Request) {
 	req.Header.Set("X-Requested-With", "XMLHttpRequest") // So Cloudflare would likely accept the request, and no Age Verification
 
-	if server.Config.UserAgent != "" {
-		req.Header.Set("User-Agent", server.Config.UserAgent)
+	cfg := server.ConfigSnapshot()
+	if cfg == nil {
+		return
 	}
-	if server.Config.Cookies != "" {
-		cookies := ParseCookies(server.Config.Cookies)
+	if cfg.UserAgent != "" {
+		req.Header.Set("User-Agent", cfg.UserAgent)
+	}
+	if cfg.Cookies != "" {
+		cookies := ParseCookies(cfg.Cookies)
 		for name, value := range cookies {
 			req.AddCookie(&http.Cookie{Name: name, Value: value})
 		}

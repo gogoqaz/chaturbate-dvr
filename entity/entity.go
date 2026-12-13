@@ -68,6 +68,9 @@ type Config struct {
 	UserAgent     string
 	Domain        string
 
+	UTLS            bool
+	UTLSFingerprint string
+
 	AutoRemux      bool
 	OutputDir      string
 	PerModelFolder bool

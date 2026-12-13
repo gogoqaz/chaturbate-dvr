@@ -21,7 +21,7 @@ type IndexData struct {
 // Index renders the index page with channel information.
 func Index(c *gin.Context) {
 	c.HTML(200, "index.html", &IndexData{
-		Config:   server.Config,
+		Config:   server.ConfigSnapshot(),
 		Channels: server.Manager.ChannelInfo(),
 	})
 }
@@ -118,17 +118,17 @@ func Updates(c *gin.Context) {
 type UpdateConfigRequest struct {
 	Cookies   string `form:"cookies"`
 	UserAgent string `form:"user_agent"`
+	UTLS      bool   `form:"utls"`
 }
 
 // UpdateConfig updates the server configuration.
 func UpdateConfig(c *gin.Context) {
-	var req *UpdateConfigRequest
+	var req UpdateConfigRequest
 	if err := c.Bind(&req); err != nil {
 		c.AbortWithError(http.StatusBadRequest, fmt.Errorf("bind: %w", err))
 		return
 	}
 
-	server.Config.Cookies = req.Cookies
-	server.Config.UserAgent = req.UserAgent
+	server.UpdateSettings(req.Cookies, req.UserAgent, req.UTLS)
 	c.Redirect(http.StatusFound, "/")
 }
