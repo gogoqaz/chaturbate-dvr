@@ -3,7 +3,9 @@ package internal
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -18,7 +20,7 @@ func TestGetBytesRejectsHTTPErrorBodies(t *testing.T) {
 	server.Config = &entity.Config{}
 	t.Cleanup(func() { server.Config = previous })
 
-	for _, status := range []int{http.StatusNotFound, http.StatusTooManyRequests, http.StatusInternalServerError, http.StatusBadGateway, http.StatusServiceUnavailable} {
+	for _, status := range []int{http.StatusForbidden, http.StatusNotFound, http.StatusTooManyRequests, http.StatusInternalServerError, http.StatusBadGateway, http.StatusServiceUnavailable} {
 		t.Run(http.StatusText(status), func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				w.WriteHeader(status)
@@ -29,6 +31,9 @@ func TestGetBytesRejectsHTTPErrorBodies(t *testing.T) {
 			body, err := NewReq().GetBytes(context.Background(), srv.URL)
 			if err == nil || body != nil {
 				t.Fatalf("GetBytes() = %q, %v; HTTP %d must not become recording data", body, err, status)
+			}
+			if errors.Is(err, ErrPrivateStream) {
+				t.Fatalf("HTTP %d incorrectly classified as private stream", status)
 			}
 			if !strings.Contains(err.Error(), http.StatusText(status)) {
 				t.Fatalf("error = %v, want HTTP status for diagnosis", err)
@@ -50,7 +55,6 @@ func TestGetBytesPreservesMediaAndProtectionErrors(t *testing.T) {
 	}{
 		{"binary media", http.StatusOK, []byte{0, 0xff, 1, 0xfe}, nil},
 		{"partial media", http.StatusPartialContent, []byte{0, 0xff}, nil},
-		{"private stream", http.StatusForbidden, []byte("Forbidden"), ErrPrivateStream},
 		{"Cloudflare", http.StatusServiceUnavailable, []byte("<title>Just a moment...</title>"), ErrCloudflareBlocked},
 		{"age verification", http.StatusForbidden, []byte("Verify your age"), ErrAgeVerification},
 	} {
@@ -69,6 +73,48 @@ func TestGetBytesPreservesMediaAndProtectionErrors(t *testing.T) {
 			}
 			if tt.want != nil && body != nil {
 				t.Fatalf("protection error returned recording data: %q", body)
+			}
+		})
+	}
+}
+
+func TestStreamTransportNegotiation(t *testing.T) {
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	srv.EnableHTTP2 = true
+	srv.StartTLS()
+	defer srv.Close()
+
+	tr := newStreamTransport()
+	for _, transport := range []*http.Transport{tr.standard, tr.media} {
+		transport.Proxy = nil
+		transport.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, network, srv.Listener.Addr().String())
+		}
+		transport.TLSClientConfig.RootCAs = srv.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs
+		transport.TLSClientConfig.ServerName = "example.com"
+		defer transport.CloseIdleConnections()
+	}
+
+	client := &http.Client{Transport: tr}
+	for _, tt := range []struct {
+		host    string
+		version uint16
+		proto   int
+	}{
+		{"edge9-nrt.live.mmcdn.com", tls.VersionTLS12, 1},
+		{"chaturbate.com", tls.VersionTLS13, 2},
+		{"edge.live.mmcdn.com.example.org", tls.VersionTLS13, 2},
+	} {
+		t.Run(tt.host, func(t *testing.T) {
+			resp, err := client.Get("https://" + tt.host + "/")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			if resp.TLS.Version != tt.version || resp.ProtoMajor != tt.proto {
+				t.Fatalf("negotiated %s %s, want %s HTTP/%d", tls.VersionName(resp.TLS.Version), resp.Proto, tls.VersionName(tt.version), tt.proto)
 			}
 		})
 	}
