@@ -4,9 +4,13 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	utls "github.com/refraction-networking/utls"
 	"github.com/teacat/chaturbate-dvr/entity"
@@ -191,4 +195,78 @@ func TestUTLSClientGet(t *testing.T) {
 	if string(body) != "ok" {
 		t.Fatalf("body = %q, want %q", body, "ok")
 	}
+}
+
+func TestHandshakeTimeoutClosesStalledConnection(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	closed := make(chan error, 1)
+	go func() {
+		conn, err := listener.Accept()
+		if err != nil {
+			closed <- err
+			return
+		}
+		defer conn.Close()
+		_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+		// Consume the handshake but never reply. EOF proves the dialer closed it.
+		n, err := io.Copy(io.Discard, conn)
+		if n == 0 && err == nil {
+			err = io.ErrUnexpectedEOF
+		}
+		closed <- err
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	dial := newUTLSDialer(utls.HelloChrome_Auto, 0, nil, 200*time.Millisecond)
+	conn, err := dial(ctx, "tcp", listener.Addr().String())
+	if conn != nil {
+		conn.Close()
+	}
+	if !errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
+		t.Fatalf("handshake error = %v, parent = %v", err, ctx.Err())
+	}
+	select {
+	case err := <-closed:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-ctx.Done():
+		t.Fatal("stalled connection still open")
+	}
+}
+
+func TestConcurrentSettingsUpdates(t *testing.T) {
+	previous := server.Config
+	server.Config = &entity.Config{UserAgent: "A", Cookies: "session=A"}
+	t.Cleanup(func() { server.Config = previous })
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; i < 500; i++ {
+			server.UpdateSettings("session=B", "B", true)
+			server.UpdateSettings("session=A", "A", false)
+		}
+	}()
+	for i := 0; i < 500; i++ {
+		req, err := http.NewRequest(http.MethodGet, "https://example.org/", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		SetRequestHeaders(req)
+		if req.Header.Get("Cookie") != "session="+req.UserAgent() {
+			t.Error("mixed settings in request")
+			break
+		}
+		_ = useUTLS()
+		snapshot := server.ConfigSnapshot()
+		if snapshot.UTLS != (snapshot.UserAgent == "B") {
+			t.Error("inconsistent template snapshot")
+			break
+		}
+	}
+	<-done
 }

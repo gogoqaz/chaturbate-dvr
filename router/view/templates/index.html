@@ -171,7 +171,7 @@
                     <div>
                         <label class="flex items-center gap-2 text-sm font-medium text-zinc-600 dark:text-zinc-300 mb-1.5 cursor-pointer select-none">
                             <input type="checkbox" name="utls" value="true" {{ if .Config.UTLS }}checked{{ end }} class="accent-zinc-900 dark:accent-zinc-100" />
-                            Use uTLS (Chrome TLS fingerprint)
+                            Use uTLS
                         </label>
                         <p class="text-xs text-zinc-400">Mimics Chrome's TLS handshake to reduce Cloudflare/CDN blocking. Uses HTTP/1.1 and is automatically disabled while a proxy is configured.</p>
                     </div>

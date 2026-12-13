@@ -29,12 +29,12 @@ var (
 
 // useUTLS reports whether the uTLS network implementation is enabled.
 func useUTLS() bool {
-	if server.Config == nil || !server.Config.UTLS {
+	cfg := server.ConfigSnapshot()
+	if cfg == nil || !cfg.UTLS {
 		return false
 	}
-	// net/http cannot combine a proxy with a custom TLS dialer: the dialer is
-	// called with the proxy address and never sees the target host. Keep the
-	// Go TLS transport so HTTP_PROXY/HTTPS_PROXY/SOCKS5 keep working.
+	// Leave proxy routing to Go. ALL_PROXY disables the custom dialer
+	// but does not configure a route in http.ProxyFromEnvironment.
 	if proxyConfigured() {
 		proxyWarning.Do(func() {
 			log.Printf("utls: proxy environment detected; using Go TLS because uTLS does not support proxies")
@@ -42,7 +42,7 @@ func useUTLS() bool {
 		return false
 	}
 	utlsEnabledLog.Do(func() {
-		fingerprint := server.Config.UTLSFingerprint
+		fingerprint := cfg.UTLSFingerprint
 		if fingerprint == "" {
 			fingerprint = defaultUTLSFingerprint
 		}
@@ -78,8 +78,8 @@ func newUTLSTransport(maxVersion uint16, rootCAs *x509.CertPool) *http.Transport
 	}
 
 	fingerprint := defaultUTLSFingerprint
-	if server.Config != nil && server.Config.UTLSFingerprint != "" {
-		fingerprint = server.Config.UTLSFingerprint
+	if cfg := server.ConfigSnapshot(); cfg != nil && cfg.UTLSFingerprint != "" {
+		fingerprint = cfg.UTLSFingerprint
 	}
 	helloID, err := resolveUTLSFingerprint(fingerprint)
 	if err != nil {
@@ -92,7 +92,7 @@ func newUTLSTransport(maxVersion uint16, rootCAs *x509.CertPool) *http.Transport
 	// A custom TLS dialer is not recognized as a TLS connection by
 	// net/http's HTTP/2 machinery, so the uTLS path is HTTP/1.1 only.
 	newTransport.ForceAttemptHTTP2 = false
-	newTransport.DialTLSContext = newUTLSDialer(helloID, maxVersion, rootCAs)
+	newTransport.DialTLSContext = newUTLSDialer(helloID, maxVersion, rootCAs, newTransport.TLSHandshakeTimeout)
 	return newTransport
 }
 
@@ -118,7 +118,7 @@ func resolveUTLSFingerprint(fingerprint string) (utls.ClientHelloID, error) {
 
 // newUTLSDialer returns a dial function that performs a uTLS handshake with the
 // given fingerprint. maxVersion caps the TLS version when non-zero.
-func newUTLSDialer(helloID utls.ClientHelloID, maxVersion uint16, rootCAs *x509.CertPool) func(context.Context, string, string) (net.Conn, error) {
+func newUTLSDialer(helloID utls.ClientHelloID, maxVersion uint16, rootCAs *x509.CertPool, timeout time.Duration) func(context.Context, string, string) (net.Conn, error) {
 	return func(ctx context.Context, network, addr string) (net.Conn, error) {
 		rawConn, err := (&net.Dialer{
 			Timeout:   30 * time.Second,
@@ -164,7 +164,11 @@ func newUTLSDialer(helloID utls.ClientHelloID, maxVersion uint16, rootCAs *x509.
 			rawConn.Close()
 			return nil, fmt.Errorf("utls apply preset: %w", err)
 		}
-		if err := uconn.HandshakeContext(ctx); err != nil {
+		// net/http detaches the dial context from request deadlines and
+		// leaves the TLS handshake to custom dialers.
+		handshakeCtx, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
+		if err := uconn.HandshakeContext(handshakeCtx); err != nil {
 			rawConn.Close()
 			return nil, fmt.Errorf("utls handshake: %w", err)
 		}

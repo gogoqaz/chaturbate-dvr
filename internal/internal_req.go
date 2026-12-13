@@ -188,11 +188,15 @@ func CreateRequest(ctx context.Context, url string) (*http.Request, context.Canc
 func SetRequestHeaders(req *http.Request) {
 	req.Header.Set("X-Requested-With", "XMLHttpRequest") // So Cloudflare would likely accept the request, and no Age Verification
 
-	if server.Config.UserAgent != "" {
-		req.Header.Set("User-Agent", server.Config.UserAgent)
+	cfg := server.ConfigSnapshot()
+	if cfg == nil {
+		return
 	}
-	if server.Config.Cookies != "" {
-		cookies := ParseCookies(server.Config.Cookies)
+	if cfg.UserAgent != "" {
+		req.Header.Set("User-Agent", cfg.UserAgent)
+	}
+	if cfg.Cookies != "" {
+		cookies := ParseCookies(cfg.Cookies)
 		for name, value := range cookies {
 			req.AddCookie(&http.Cookie{Name: name, Value: value})
 		}

@@ -21,7 +21,7 @@ type IndexData struct {
 // Index renders the index page with channel information.
 func Index(c *gin.Context) {
 	c.HTML(200, "index.html", &IndexData{
-		Config:   server.Config,
+		Config:   server.ConfigSnapshot(),
 		Channels: server.Manager.ChannelInfo(),
 	})
 }
@@ -129,11 +129,6 @@ func UpdateConfig(c *gin.Context) {
 		return
 	}
 
-	server.Config.Cookies = req.Cookies
-	server.Config.UserAgent = req.UserAgent
-	server.Config.UTLS = req.UTLS
-	if req.UTLS {
-		server.Config.UTLSFingerprint = "chrome"
-	}
+	server.UpdateSettings(req.Cookies, req.UserAgent, req.UTLS)
 	c.Redirect(http.StatusFound, "/")
 }

@@ -15,7 +15,7 @@ func TestUpdateConfigUTLS(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
 	previous := server.Config
-	server.Config = &entity.Config{}
+	server.Config = &entity.Config{UTLSFingerprint: "firefox"}
 	t.Cleanup(func() { server.Config = previous })
 
 	r := gin.New()
@@ -33,8 +33,8 @@ func TestUpdateConfigUTLS(t *testing.T) {
 	if !server.Config.UTLS {
 		t.Fatal("UTLS = false, want true")
 	}
-	if server.Config.UTLSFingerprint != "chrome" {
-		t.Fatalf("UTLSFingerprint = %q, want %q", server.Config.UTLSFingerprint, "chrome")
+	if server.Config.UTLSFingerprint != "firefox" {
+		t.Fatalf("UTLSFingerprint = %q, want %q", server.Config.UTLSFingerprint, "firefox")
 	}
 }
 

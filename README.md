@@ -136,7 +136,7 @@ $ ./chaturbate-dvr -u yamiodymel --utls=false
 $ ./chaturbate-dvr -u yamiodymel --utls-fingerprint firefox
 ```
 
-> uTLS is enabled by default and connects over HTTP/1.1. If `HTTP_PROXY`, `HTTPS_PROXY`, or `ALL_PROXY` is set, the DVR automatically falls back to Go's TLS stack so proxy support keeps working.
+> uTLS is enabled by default and connects over HTTP/1.1. Setting `HTTP_PROXY`, `HTTPS_PROXY`, or `ALL_PROXY` disables uTLS, even for hosts listed in `NO_PROXY`. Go uses `HTTP_PROXY`, `HTTPS_PROXY`, and `NO_PROXY` for routing. **Setting only `ALL_PROXY` leaves requests direct.** Lowercase names are also recognized.
 
 _Note: In Web UI mode, these flags serve as default values for new channels._
 

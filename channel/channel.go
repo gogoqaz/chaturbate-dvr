@@ -143,7 +143,7 @@ func (ch *Channel) ExportInfo() *entity.ChannelInfo {
 		Filesize:     internal.FormatFilesize(ch.Filesize),
 		Filename:     filename,
 		Logs:         ch.Logs,
-		GlobalConfig: server.Config,
+		GlobalConfig: server.ConfigSnapshot(),
 	}
 }
 
