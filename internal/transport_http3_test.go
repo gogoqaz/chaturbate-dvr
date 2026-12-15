@@ -8,9 +8,12 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
+	"time"
 
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
@@ -155,5 +158,86 @@ func TestHTTP3DialFallback(t *testing.T) {
 		if err != nil || resp.StatusCode != 403 || resp.Request.Context().Value(h3SkipKey{}) != want || attempts.Load() != 1 {
 			t.Fatalf("fallback %s: %v, %v", want, resp, err)
 		}
+	}
+}
+
+func TestHTTP3CooldownFailures(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		body     bool
+		failure  error
+		cooldown bool
+	}{
+		{"header timeout", false, context.DeadlineExceeded, true},
+		{"header cancellation", false, context.Canceled, false},
+		{"body reset", true, io.ErrUnexpectedEOF, true},
+		{"body timeout", true, context.DeadlineExceeded, true},
+		{"body cancellation", true, context.Canceled, false},
+		{"complete body", true, io.EOF, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest("GET", "https://example.org/media", nil)
+			switch tc.failure {
+			case context.DeadlineExceeded:
+				ctx, cancel := context.WithDeadline(req.Context(), time.Now().Add(-time.Second))
+				defer cancel()
+				req = req.WithContext(ctx)
+			case context.Canceled:
+				ctx, cancel := context.WithCancel(req.Context())
+				cancel()
+				req = req.WithContext(ctx)
+			}
+			h := &mediaHTTP3{transport: testRoundTripper(func(r *http.Request) (*http.Response, error) {
+				if !tc.body {
+					return nil, tc.failure
+				}
+				body := io.MultiReader(strings.NewReader("data"), iotest.ErrReader(tc.failure))
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(body)}, nil
+			})}
+			resp, err := h.roundTrip(req, testRoundTripper(func(*http.Request) (*http.Response, error) {
+				t.Fatal("unexpected replay over TCP")
+				return nil, nil
+			}))
+			want := tc.failure
+			if tc.body {
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer resp.Body.Close()
+				var data []byte
+				data, err = io.ReadAll(resp.Body)
+				if string(data) != "data" {
+					t.Fatal("lost partial data")
+				}
+				if want == io.EOF {
+					want = nil
+				}
+			}
+			if !errors.Is(err, want) {
+				t.Fatalf("got %v, want %v", err, want)
+			}
+			if got := time.Now().Before(h.retryAfter[req.URL.Host]); got != tc.cooldown {
+				t.Fatalf("cooldown=%t, want %t", got, tc.cooldown)
+			}
+		})
+	}
+}
+
+func TestHTTP3CooldownCapacity(t *testing.T) {
+	h := &mediaHTTP3{retryAfter: make(map[string]time.Time)}
+	now := time.Now()
+	for i := range 256 {
+		h.retryAfter[strconv.Itoa(i)] = now.Add(time.Second + time.Duration(i)*time.Millisecond)
+	}
+	h.cooldown("1")
+	if len(h.retryAfter) != 256 || !h.retryAfter["1"].After(now.Add(59*time.Second)) {
+		t.Fatal("refresh should not evict other entries")
+	}
+	h.cooldown("new")
+	if len(h.retryAfter) != 256 || !h.retryAfter["new"].After(now.Add(59*time.Second)) {
+		t.Fatal("new cooldown missing or cache over capacity")
+	}
+	if _, ok := h.retryAfter["0"]; ok {
+		t.Fatal("earliest expiry should be evicted")
 	}
 }

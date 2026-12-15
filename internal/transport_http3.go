@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"io"
 	"log"
 	"net/http"
 	"strings"
@@ -67,17 +68,42 @@ func (h *mediaHTTP3) cooldown(authority string) {
 		h.retryAfter = make(map[string]time.Time)
 	}
 	now := time.Now()
-	if len(h.retryAfter) >= 256 {
+	// Prefer expired entries, then the origin closest to retrying.
+	if _, exists := h.retryAfter[authority]; !exists && len(h.retryAfter) >= 256 {
+		var oldest string
+		var earliest time.Time
 		for host, until := range h.retryAfter {
-			if !now.Before(until) {
-				delete(h.retryAfter, host)
+			if earliest.IsZero() || until.Before(earliest) {
+				oldest, earliest = host, until
 			}
 		}
-		if len(h.retryAfter) >= 256 {
-			return
-		}
+		delete(h.retryAfter, oldest)
 	}
 	h.retryAfter[authority] = now.Add(time.Minute)
+}
+
+// RoundTrip completes before the playlist or segment has been read.
+type h3ResponseBody struct {
+	io.ReadCloser
+	ctx       context.Context
+	pool      *mediaHTTP3
+	authority string
+}
+
+func (b *h3ResponseBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if err != nil && !errors.Is(err, io.EOF) && !explicitlyCanceled(b.ctx, err) {
+		b.pool.cooldown(b.authority)
+	}
+	return n, err
+}
+
+// A recording stopped by its caller should not affect other channels.
+func explicitlyCanceled(ctx context.Context, err error) bool {
+	if ctx.Err() != nil {
+		return ctx.Err() == context.Canceled
+	}
+	return errors.Is(err, context.Canceled)
 }
 
 func (h *mediaHTTP3) roundTrip(req *http.Request, tcp http.RoundTripper) (*http.Response, error) {
@@ -88,12 +114,18 @@ func (h *mediaHTTP3) roundTrip(req *http.Request, tcp http.RoundTripper) (*http.
 	reason := "QUIC cooldown"
 	if !time.Now().Before(until) {
 		resp, err := h.transport.RoundTrip(req)
-		if err == nil || req.Context().Err() != nil {
+		if err == nil {
+			if resp.Body != nil {
+				resp.Body = &h3ResponseBody{ReadCloser: resp.Body, ctx: req.Context(), pool: h, authority: authority}
+			}
+			return resp, nil
+		}
+		if explicitlyCanceled(req.Context(), err) {
 			return resp, err
 		}
 		h.cooldown(authority)
 		var dialErr *h3DialError
-		if !errors.As(err, &dialErr) {
+		if req.Context().Err() != nil || !errors.As(err, &dialErr) {
 			// A signed URL may be single-use. Never replay after sending it.
 			return nil, err
 		}
