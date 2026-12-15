@@ -22,10 +22,11 @@ func ConfigSnapshot() *entity.Config {
 }
 
 // UpdateSettings changes only fields submitted by the settings form.
-func UpdateSettings(cookies, userAgent string, enabled bool) {
+func UpdateSettings(cookies, userAgent string, utls, http3 bool) {
 	configMu.Lock()
 	defer configMu.Unlock()
 	Config.Cookies = cookies
 	Config.UserAgent = userAgent
-	Config.UTLS = enabled
+	Config.UTLS = utls
+	Config.HTTP3 = http3
 }

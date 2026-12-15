@@ -110,7 +110,7 @@ func TestMediaForbiddenDiagnostics(t *testing.T) {
 		}
 		http.Error(w, "secret body", http.StatusForbidden)
 	})}
-	const base = "unexpected HTTP status: 403 Forbidden (edge9-nrt.live.mmcdn.com, HTTP/1.1, TLS 1.2"
+	const base = "unexpected HTTP status: 403 Forbidden (edge9-nrt.live.mmcdn.com, HTTP/1.1, TLS 1.2, HTTP/3 off"
 	for path, want := range map[string]string{"known": base + ", w3: Forbidden)", "unknown": base + ")"} {
 		body, err := req.GetBytes(context.Background(), "https://edge9-nrt.live.mmcdn.com/"+path+"?token=secret")
 		if body != nil || err == nil || err.Error() != want {

@@ -68,6 +68,7 @@ type Config struct {
 	UserAgent     string
 	Domain        string
 
+	HTTP3           bool
 	UTLS            bool
 	UTLSFingerprint string
 

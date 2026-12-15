@@ -7,6 +7,7 @@ import (
 
 	"github.com/teacat/chaturbate-dvr/config"
 	"github.com/teacat/chaturbate-dvr/entity"
+	"github.com/teacat/chaturbate-dvr/internal"
 	"github.com/teacat/chaturbate-dvr/manager"
 	"github.com/teacat/chaturbate-dvr/router"
 	"github.com/teacat/chaturbate-dvr/server"
@@ -103,6 +104,12 @@ func main() {
 				Value: "https://chaturbate.com/",
 			},
 			&cli.BoolFlag{
+				Name:    "http3",
+				Usage:   "Try HTTP/3 from the first HTTPS media request",
+				EnvVars: []string{"HTTP3"},
+				Value:   true,
+			},
+			&cli.BoolFlag{
 				Name:    "utls",
 				Usage:   "Use uTLS to mimic a browser TLS fingerprint instead of Go's crypto/tls (disable with --utls=false)",
 				EnvVars: []string{"UTLS"},
@@ -153,6 +160,7 @@ func start(c *cli.Context) error {
 	if err != nil {
 		return fmt.Errorf("new config: %w", err)
 	}
+	internal.LogStartup(log.Default(), server.Config)
 	server.Manager, err = manager.New()
 	if err != nil {
 		return fmt.Errorf("new manager: %w", err)

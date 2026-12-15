@@ -99,6 +99,7 @@ Available options:
 --cookies value             Cookies to use in the request (format: key=value; key2=value2)
 --user-agent value          Custom User-Agent for the request
 --domain value              Chaturbate domain to use (default: "https://chaturbate.global/")
+--http3                     Try HTTP/3 from the first HTTPS media request (default: true)
 --utls                      Use uTLS to mimic a browser TLS fingerprint instead of Go's crypto/tls (default: true)
 --utls-fingerprint value    uTLS fingerprint to mimic: chrome, firefox, safari, ios, edge, android (used with --utls) (default: "chrome")
 --compress                  Compress recorded .ts or .mp4 files to .mkv after recording
@@ -135,6 +136,16 @@ $ ./chaturbate-dvr -u yamiodymel --utls=false
 # Pick a different browser fingerprint
 $ ./chaturbate-dvr -u yamiodymel --utls-fingerprint firefox
 ```
+
+### HTTP/3 media transfers
+
+When reporting a connection issue, include the three `[startup]` lines and the relevant error. The summary shows launch settings and recording defaults. Mention any later Web settings changes or channel overrides. Redact channel names and signed URLs from other logs.
+
+HTTP/3 is enabled by default. In Web Settings, toggle **Use HTTP/3 (QUIC)** and click **Apply**. Changes take effect on the next media request and last until restart. To start with HTTP/3 disabled, pass `--http3=false` or set `HTTP3=false`.
+
+The first HTTPS media GET tries QUIC directly on the original host and port. Playlists and segments share the connection. If the QUIC handshake fails or exceeds three seconds before the request is sent, the same request uses HTTPS over TCP. Room API requests keep their existing transport. HTTP/3 uses standard certificate verification and requires UDP connectivity.
+
+If a proxy environment variable is set, HTTP/3 stays off. A QUIC transport failure puts that origin on HTTPS over TCP for one minute. Requests that may already have been sent are never replayed by the fallback. An HTTP 403 remains an error and never triggers a protocol switch. A successful upgrade logs the host and protocol without the signed URL.
 
 > uTLS is enabled by default and connects over HTTP/1.1. Setting `HTTP_PROXY`, `HTTPS_PROXY`, or `ALL_PROXY` disables uTLS, even for hosts listed in `NO_PROXY`. Go uses `HTTP_PROXY`, `HTTPS_PROXY`, and `NO_PROXY` for routing. **Setting only `ALL_PROXY` leaves requests direct.** Lowercase names are also recognized.
 
