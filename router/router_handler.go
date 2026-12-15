@@ -119,6 +119,7 @@ type UpdateConfigRequest struct {
 	Cookies   string `form:"cookies"`
 	UserAgent string `form:"user_agent"`
 	UTLS      bool   `form:"utls"`
+	HTTP3     bool   `form:"http3"`
 }
 
 // UpdateConfig updates the server configuration.
@@ -129,6 +130,6 @@ func UpdateConfig(c *gin.Context) {
 		return
 	}
 
-	server.UpdateSettings(req.Cookies, req.UserAgent, req.UTLS)
+	server.UpdateSettings(req.Cookies, req.UserAgent, req.UTLS, req.HTTP3)
 	c.Redirect(http.StatusFound, "/")
 }

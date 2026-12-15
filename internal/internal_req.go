@@ -29,6 +29,7 @@ func NewReq() *Req {
 
 type streamTransport struct {
 	standard, media *http.Transport
+	h3              *mediaHTTP3
 
 	// uTLS transports are created lazily so the web UI toggle applies to
 	// clients that already exist (channels create one client per monitor).
@@ -43,7 +44,7 @@ func newStreamTransport() *streamTransport {
 	media := http.DefaultTransport.(*http.Transport).Clone()
 	media.TLSClientConfig = &tls.Config{MaxVersion: tls.VersionTLS12}
 	media.ForceAttemptHTTP2 = false
-	return &streamTransport{standard: CreateTransport(), media: media}
+	return &streamTransport{standard: CreateTransport(), media: media, h3: sharedMediaHTTP3}
 }
 
 // active returns the transport set selected by the current configuration.
@@ -61,7 +62,11 @@ func (t *streamTransport) active() *streamTransport {
 func (t *streamTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	active := t.active()
 	if isMediaHost(req.URL.Hostname()) {
-		return active.media.RoundTrip(stripMediaCookie(req))
+		req = stripMediaCookie(req)
+		if pool := t.mediaHTTP3Pool(); pool != nil && req.URL.Scheme == "https" && req.Method == http.MethodGet && req.Body == nil {
+			return pool.roundTrip(req, active.media)
+		}
+		return active.media.RoundTrip(req)
 	}
 	return active.standard.RoundTrip(req)
 }
@@ -140,6 +145,15 @@ func (h *Req) GetBytes(ctx context.Context, url string) ([]byte, error) {
 				details += ", " + tls.VersionName(resp.TLS.Version)
 			} else if useUTLS() {
 				details += ", uTLS"
+			}
+			if reason, ok := resp.Request.Context().Value(h3SkipKey{}).(string); ok {
+				details += ", HTTP/3 skipped: " + reason
+			} else if resp.ProtoMajor != 3 {
+				if cfg := server.ConfigSnapshot(); cfg == nil || !cfg.HTTP3 {
+					details += ", HTTP/3 off"
+				} else if proxyConfigured() {
+					details += ", HTTP/3 disabled by proxy"
+				}
 			}
 			if strings.TrimSpace(string(b)) == "w3: Forbidden" {
 				details += ", w3: Forbidden"

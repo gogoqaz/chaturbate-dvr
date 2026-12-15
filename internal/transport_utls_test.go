@@ -247,8 +247,8 @@ func TestConcurrentSettingsUpdates(t *testing.T) {
 	go func() {
 		defer close(done)
 		for i := 0; i < 500; i++ {
-			server.UpdateSettings("session=B", "B", true)
-			server.UpdateSettings("session=A", "A", false)
+			server.UpdateSettings("session=B", "B", true, false)
+			server.UpdateSettings("session=A", "A", false, true)
 		}
 	}()
 	for i := 0; i < 500; i++ {

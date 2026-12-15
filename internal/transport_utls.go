@@ -24,7 +24,6 @@ const defaultUTLSFingerprint = "chrome"
 var (
 	proxyWarning       sync.Once
 	fingerprintWarning sync.Once
-	utlsEnabledLog     sync.Once
 )
 
 // useUTLS reports whether the uTLS network implementation is enabled.
@@ -41,13 +40,6 @@ func useUTLS() bool {
 		})
 		return false
 	}
-	utlsEnabledLog.Do(func() {
-		fingerprint := cfg.UTLSFingerprint
-		if fingerprint == "" {
-			fingerprint = defaultUTLSFingerprint
-		}
-		log.Printf("utls: enabled (fingerprint %q)", fingerprint)
-	})
 	return true
 }
 
@@ -55,16 +47,20 @@ func useUTLS() bool {
 // environment. NoProxy is not considered: if any proxy can apply, uTLS is
 // disabled to keep proxy behavior consistent.
 func proxyConfigured() bool {
+	return proxyEnvKey() != ""
+}
+
+func proxyEnvKey() string {
 	for _, key := range []string{
 		"HTTP_PROXY", "http_proxy",
 		"HTTPS_PROXY", "https_proxy",
 		"ALL_PROXY", "all_proxy",
 	} {
 		if strings.TrimSpace(os.Getenv(key)) != "" {
-			return true
+			return key
 		}
 	}
-	return false
+	return ""
 }
 
 // newUTLSTransport builds a transport whose TLS handshakes go through uTLS
@@ -84,7 +80,7 @@ func newUTLSTransport(maxVersion uint16, rootCAs *x509.CertPool) *http.Transport
 	helloID, err := resolveUTLSFingerprint(fingerprint)
 	if err != nil {
 		fingerprintWarning.Do(func() {
-			log.Printf("utls: %v, falling back to %q", err, defaultUTLSFingerprint)
+			log.Printf("utls: unknown fingerprint, falling back to %q", defaultUTLSFingerprint)
 		})
 		helloID, _ = resolveUTLSFingerprint(defaultUTLSFingerprint)
 	}

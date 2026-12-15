@@ -23,6 +23,7 @@ func New(c *cli.Context) (*entity.Config, error) {
 		Cookies:         c.String("cookies"),
 		UserAgent:       c.String("user-agent"),
 		Domain:          c.String("domain"),
+		HTTP3:           c.Bool("http3"),
 		UTLS:            c.Bool("utls"),
 		UTLSFingerprint: c.String("utls-fingerprint"),
 		AutoRemux:       c.Bool("auto-remux"),
